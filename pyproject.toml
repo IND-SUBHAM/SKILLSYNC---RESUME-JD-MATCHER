@@ -1,0 +1,15 @@
+[project]
+name = "skillsync-resume-ai"
+version = "1.0.0"
+description = "AI-powered resume and job description matcher"
+requires-python = ">=3.12"
+dependencies = [
+  "Flask>=3.0,<4.0",
+  "flask-cors>=4.0,<6.0",
+  "PyMuPDF>=1.24",
+  "python-docx>=1.1",
+  "scikit-learn>=1.5",
+]
+
+[tool.vercel]
+entrypoint = "server:app"
