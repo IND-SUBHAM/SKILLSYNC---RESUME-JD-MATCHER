@@ -16,6 +16,7 @@ from werkzeug.utils import secure_filename
 import json
 import uuid
 import datetime
+import tempfile
 
 # Import parsing modules
 from education import (
@@ -55,11 +56,12 @@ except ImportError:
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
         return response
 
-RESUMES_DIR = "resumes"
-JD_DIR = "jd"
+# Vercel Functions have a read-only deployment filesystem. Uploaded files are
+# request-time scratch files, so place them in the writable /tmp directory.
+RESUMES_DIR = os.path.join(tempfile.gettempdir(), "skillsync_resumes")
+JD_DIR = os.path.join(tempfile.gettempdir(), "skillsync_jd")
 HISTORY_FILE = "match_history.json"
 
-# Make sure directories exist
 os.makedirs(RESUMES_DIR, exist_ok=True)
 os.makedirs(JD_DIR, exist_ok=True)
 
@@ -130,7 +132,7 @@ def match_resume_to_jd():
         if 'resume_file' in request.files and request.files['resume_file'].filename:
             file = request.files['resume_file']
             filename = secure_filename(file.filename)
-            resume_path = os.path.join(RESUMES_DIR, filename)
+            resume_path = os.path.join(RESUMES_DIR, f"{uuid.uuid4().hex}_{filename}")
             file.save(resume_path)
             resume_text = extract_resume_text(resume_path)
         else:
@@ -142,13 +144,13 @@ def match_resume_to_jd():
         if 'jd_file' in request.files and request.files['jd_file'].filename:
             file = request.files['jd_file']
             filename = secure_filename(file.filename)
-            jd_path = os.path.join(JD_DIR, filename)
+            jd_path = os.path.join(JD_DIR, f"{uuid.uuid4().hex}_{filename}")
             file.save(jd_path)
             jd_text = extract_jd_text(jd_path)
         elif 'jd_text' in request.form and request.form['jd_text'].strip():
             jd_text = request.form['jd_text']
             # Save raw pasted text as pasted_job_description.txt
-            jd_path = os.path.join(JD_DIR, "pasted_job_description.txt")
+            jd_path = os.path.join(JD_DIR, f"{uuid.uuid4().hex}_pasted_job_description.txt")
             with open(jd_path, "w", encoding="utf-8") as f:
                 f.write(jd_text)
         else:
@@ -160,18 +162,8 @@ def match_resume_to_jd():
         if not jd_text.strip():
             return jsonify({"success": False, "error": "Could not extract text from the Job Description. Please ensure it is a valid PDF or DOCX file."}), 400
 
-        # Write/update config file
-        import json
-        config_path = "latest_config.json"
-        try:
-            with open(config_path, "w", encoding="utf-8") as f:
-                json.dump({
-                    "resume": resume_path,
-                    "jd": jd_path
-                }, f, indent=2)
-        except Exception as ce:
-            print(f"Error writing configuration: {ce}")
-
+        # Do not write uploaded files/configuration into the deployed source tree.
+        
         # 3. Execute CLI script app.py as a subprocess with custom files
         # We now rely entirely on the watcher.py filesystem observer to print the terminal output exactly once.
         terminal_output = ""
@@ -273,11 +265,26 @@ def match_resume_to_jd():
         except Exception as he:
             print(f"Error appending match history: {he}")
 
+        # Remove request-scoped scratch files after analysis to avoid filling /tmp.
+        for temp_path in (resume_path, jd_path):
+            if temp_path and os.path.isfile(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+
         return jsonify(analysis_result)
 
     except Exception as e:
         import traceback
         traceback.print_exc()
+        # Clean up partially uploaded files even when parsing/matching fails.
+        for temp_path in (locals().get("resume_path"), locals().get("jd_path")):
+            if temp_path and os.path.isfile(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
         return jsonify({"success": False, "error": f"An unexpected error occurred during analysis: {str(e)}"}), 500
 
 if __name__ == '__main__':
